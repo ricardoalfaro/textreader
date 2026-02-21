@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Generar Iconos PWA</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            max-width: 600px;
+            margin: 50px auto;
+            padding: 20px;
+        }
+        canvas {
+            border: 1px solid #ccc;
+            margin: 10px 0;
+            display: block;
+        }
+        button {
+            padding: 10px 20px;
+            margin: 5px;
+            font-size: 16px;
+            cursor: pointer;
+        }
+    </style>
+</head>
+<body>
+    <h1>Generar Iconos PWA</h1>
+    <p>Haz clic en los botones para generar y descargar los iconos necesarios para la PWA.</p>
+    
+    <div>
+        <h2>Icono 192x192</h2>
+        <canvas id="icon192" width="192" height="192"></canvas>
+        <button onclick="downloadIcon(192)">Descargar icon-192.png</button>
+    </div>
+    
+    <div>
+        <h2>Icono 512x512</h2>
+        <canvas id="icon512" width="512" height="512"></canvas>
+        <button onclick="downloadIcon(512)">Descargar icon-512.png</button>
+    </div>
+
+    <script>
+        function drawIcon(canvas, size) {
+            const ctx = canvas.getContext('2d');
+            
+            // Fondo azul
+            ctx.fillStyle = '#2563eb';
+            ctx.fillRect(0, 0, size, size);
+            
+            // Dibujar un icono de altavoz simple
+            ctx.fillStyle = '#ffffff';
+            ctx.strokeStyle = '#ffffff';
+            ctx.lineWidth = size / 20;
+            
+            // Círculo del altavoz
+            const centerX = size / 2;
+            const centerY = size / 2;
+            const radius = size * 0.25;
+            
+            ctx.beginPath();
+            ctx.arc(centerX - size * 0.1, centerY, radius, 0, Math.PI * 2);
+            ctx.fill();
+            
+            // Rectángulo del altavoz
+            ctx.fillRect(centerX - size * 0.1 - radius, centerY - size * 0.15, size * 0.2, size * 0.3);
+            
+            // Ondas de sonido
+            ctx.strokeStyle = '#ffffff';
+            ctx.lineWidth = size / 30;
+            ctx.beginPath();
+            ctx.arc(centerX + size * 0.15, centerY, size * 0.15, -Math.PI / 4, Math.PI / 4);
+            ctx.stroke();
+            
+            ctx.beginPath();
+            ctx.arc(centerX + size * 0.25, centerY, size * 0.25, -Math.PI / 3, Math.PI / 3);
+            ctx.stroke();
+        }
+        
+        function downloadIcon(size) {
+            const canvas = document.getElementById(`icon${size}`);
+            canvas.toBlob((blob) => {
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `icon-${size}.png`;
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                URL.revokeObjectURL(url);
+            });
+        }
+        
+        // Dibujar iconos al cargar
+        window.onload = () => {
+            drawIcon(document.getElementById('icon192'), 192);
+            drawIcon(document.getElementById('icon512'), 512);
+        };
+    </script>
+</body>
+</html>
