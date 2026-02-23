@@ -29,11 +29,16 @@ class TextReader {
         this.currentIndex = 0;
         this.voices = [];
         this.selectedVoiceId = null;
+        this.currentPlayingText = '';
+        this.audioContext = null;
+        this.silentAudio = null;
 
         this.initElements();
         this.initEventListeners();
         this.checkSpeechSupport();
         this.initVoices();
+        this.initMediaSession();
+        this.initAudioRouting();
     }
 
     initElements() {
@@ -241,6 +246,140 @@ class TextReader {
             : 'Elegir voz';
     }
 
+    initMediaSession() {
+        if (!('mediaSession' in navigator)) {
+            console.log('MediaSession API no disponible');
+            return;
+        }
+
+        const mediaSession = navigator.mediaSession;
+
+        // Configurar acciones disponibles
+        try {
+            mediaSession.setActionHandler('play', () => {
+                this.play();
+            });
+
+            mediaSession.setActionHandler('pause', () => {
+                this.pause();
+            });
+
+            mediaSession.setActionHandler('stop', () => {
+                this.stop();
+            });
+
+            // Prevenir acciones no soportadas
+            mediaSession.setActionHandler('seekbackward', null);
+            mediaSession.setActionHandler('seekforward', null);
+            mediaSession.setActionHandler('seekto', null);
+            mediaSession.setActionHandler('previoustrack', null);
+            mediaSession.setActionHandler('nexttrack', null);
+        } catch (error) {
+            console.log('Error al configurar MediaSession:', error);
+        }
+    }
+
+    updateMediaSessionMetadata(text = null) {
+        if (!('mediaSession' in navigator)) return;
+
+        const displayText = text || this.currentPlayingText || 'Lector de Textos';
+        const voice = this.voices.find((v) => getVoiceId(v) === this.selectedVoiceId);
+        const voiceName = voice ? voice.name : 'Voz del sistema';
+
+        try {
+            navigator.mediaSession.metadata = new MediaMetadata({
+                title: displayText.length > 100 ? displayText.substring(0, 97) + '...' : displayText,
+                artist: voiceName,
+                album: 'Lector de Textos',
+                artwork: [
+                    {
+                        src: './icon-192.png',
+                        sizes: '192x192',
+                        type: 'image/png'
+                    },
+                    {
+                        src: './icon-512.png',
+                        sizes: '512x512',
+                        type: 'image/png'
+                    }
+                ]
+            });
+        } catch (error) {
+            console.log('Error al actualizar metadatos de MediaSession:', error);
+        }
+    }
+
+    updateMediaSessionState(state) {
+        if (!('mediaSession' in navigator)) return;
+
+        try {
+            navigator.mediaSession.playbackState = state; // 'none', 'paused', 'playing'
+        } catch (error) {
+            console.log('Error al actualizar estado de MediaSession:', error);
+        }
+    }
+
+    initAudioRouting() {
+        // Crear un contexto de audio para forzar el enrutamiento a la salida activa
+        // Esto ayuda a que iOS enrute el audio a CarPlay/Bluetooth
+        try {
+            const AudioContext = window.AudioContext || window.webkitAudioContext;
+            if (AudioContext) {
+                this.audioContext = new AudioContext();
+                
+                // Crear un oscilador silencioso para mantener el contexto activo
+                // Esto ayuda a que iOS reconozca que hay audio activo
+                const oscillator = this.audioContext.createOscillator();
+                const gainNode = this.audioContext.createGain();
+                
+                oscillator.frequency.value = 0; // Frecuencia 0 = silencio
+                gainNode.gain.value = 0; // Sin volumen
+                
+                oscillator.connect(gainNode);
+                gainNode.connect(this.audioContext.destination);
+                
+                // Guardar referencia para poder detenerlo después
+                this.silentAudio = { oscillator, gainNode };
+            }
+        } catch (error) {
+            console.log('No se pudo inicializar el contexto de audio:', error);
+        }
+    }
+
+    activateAudioContext() {
+        // Activar el contexto de audio si está suspendido
+        // Esto es necesario en iOS para que el audio se enrute correctamente
+        if (this.audioContext && this.audioContext.state === 'suspended') {
+            this.audioContext.resume().catch(err => {
+                console.log('Error al reactivar contexto de audio:', err);
+            });
+        }
+        
+        // Iniciar el oscilador silencioso si no está corriendo
+        if (this.silentAudio && this.audioContext) {
+            try {
+                if (this.audioContext.state !== 'closed') {
+                    this.silentAudio.oscillator.start(0);
+                }
+            } catch (e) {
+                // Ya está corriendo o hay un error
+            }
+        }
+    }
+
+    deactivateAudioContext() {
+        // Detener el oscilador silencioso cuando no hay reproducción
+        if (this.silentAudio && this.silentAudio.oscillator) {
+            try {
+                this.silentAudio.oscillator.stop();
+                // Recrear para futuras reproducciones
+                this.initAudioRouting();
+            } catch (e) {
+                // Ignorar errores al detener
+            }
+        }
+    }
+
     showStatus(message, type = '') {
         this.status.textContent = message;
         this.status.className = 'status' + (type ? ' ' + type : '');
@@ -268,12 +407,17 @@ class TextReader {
             this.synth.resume();
             this.isPaused = false;
             this.updateButtons();
+            this.updateMediaSessionState('playing');
             this.showStatus('Reanudando lectura...', 'info');
             return;
         }
 
         // Detener cualquier lectura anterior
         this.synth.cancel();
+
+        // Guardar texto para mostrar en MediaSession
+        this.currentPlayingText = text;
+        this.currentText = text;
 
         // Crear nueva utterance
         this.utterance = new SpeechSynthesisUtterance(text);
@@ -301,10 +445,19 @@ class TextReader {
         this.utterance.pitch = 1;
         this.utterance.volume = 1;
 
+        // Activar contexto de audio para enrutamiento correcto
+        this.activateAudioContext();
+
+        // Actualizar MediaSession antes de iniciar
+        this.updateMediaSessionMetadata(text);
+        this.updateMediaSessionState('playing');
+
         // Event listeners
         this.utterance.onstart = () => {
             this.showStatus('Leyendo...', 'info');
             this.updateButtons();
+            this.updateMediaSessionState('playing');
+            this.activateAudioContext();
         };
 
         this.utterance.onend = () => {
@@ -312,6 +465,13 @@ class TextReader {
             this.utterance = null;
             this.isPaused = false;
             this.updateButtons();
+            this.updateMediaSessionState('none');
+            // Mantener el contexto activo por un momento para evitar cortes
+            setTimeout(() => {
+                if (!this.synth.speaking) {
+                    this.deactivateAudioContext();
+                }
+            }, 500);
         };
 
         this.utterance.onerror = (event) => {
@@ -319,6 +479,8 @@ class TextReader {
             this.utterance = null;
             this.isPaused = false;
             this.updateButtons();
+            this.updateMediaSessionState('none');
+            this.deactivateAudioContext();
         };
 
         // Iniciar lectura
@@ -332,6 +494,7 @@ class TextReader {
             this.isPaused = true;
             this.showStatus('Pausado', 'info');
             this.updateButtons();
+            this.updateMediaSessionState('paused');
         }
     }
 
@@ -339,8 +502,11 @@ class TextReader {
         this.synth.cancel();
         this.utterance = null;
         this.isPaused = false;
+        this.currentPlayingText = '';
         this.showStatus('Lectura detenida.', 'info');
         this.updateButtons();
+        this.updateMediaSessionState('none');
+        this.deactivateAudioContext();
     }
 
     updateButtons() {
