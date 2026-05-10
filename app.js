@@ -1,9 +1,25 @@
 const STORAGE_FAVORITES = 'lectorTextos.favoriteVoices';
 const STORAGE_PREFERRED = 'preferredVoiceURI';
 
-function getVoiceId(voice) {
-    return voice.voiceURI || `${voice.name}__${voice.lang}`;
-}
+const EDGE_TTS_VOICES = [
+    { name: 'Dalia',    lang: 'es-MX', id: 'es-MX-DaliaNeural' },
+    { name: 'Jorge',    lang: 'es-MX', id: 'es-MX-JorgeNeural' },
+    { name: 'Elvira',   lang: 'es-ES', id: 'es-ES-ElviraNeural' },
+    { name: 'Álvaro',   lang: 'es-ES', id: 'es-ES-AlvaroNeural' },
+    { name: 'Elena',    lang: 'es-AR', id: 'es-AR-ElenaNeural' },
+    { name: 'Tomás',    lang: 'es-AR', id: 'es-AR-TomasNeural' },
+    { name: 'Salomé',   lang: 'es-CO', id: 'es-CO-SalomeNeural' },
+    { name: 'Gonzalo',  lang: 'es-CO', id: 'es-CO-GonzaloNeural' },
+    { name: 'Catalina', lang: 'es-CL', id: 'es-CL-CatalinaNeural' },
+    { name: 'Lorenzo',  lang: 'es-CL', id: 'es-CL-LorenzoNeural' },
+    { name: 'Lucía',    lang: 'es-US', id: 'es-US-PalomaNeural' },
+    { name: 'Aria',     lang: 'en-US', id: 'en-US-AriaNeural' },
+    { name: 'Guy',      lang: 'en-US', id: 'en-US-GuyNeural' },
+    { name: 'Sonia',    lang: 'en-GB', id: 'en-GB-SoniaNeural' },
+    { name: 'Ryan',     lang: 'en-GB', id: 'en-GB-RyanNeural' },
+];
+
+const DEFAULT_VOICE_ID = 'es-MX-DaliaNeural';
 
 function getFavorites() {
     try {
@@ -20,25 +36,179 @@ function setFavorites(ids) {
     } catch (_) {}
 }
 
+function generateUUID() {
+    return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'
+        .replace(/[xy]/g, (c) => {
+            const r = Math.random() * 16 | 0;
+            return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16);
+        })
+        .replace(/-/g, '');
+}
+
+function escapeXml(text) {
+    return text
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&apos;');
+}
+
+// Splits text into chunks that Edge TTS can handle comfortably.
+function splitIntoChunks(text, maxLength = 1500) {
+    const paragraphs = text.split(/\n\n+/);
+    const chunks = [];
+
+    for (const para of paragraphs) {
+        const trimmed = para.trim();
+        if (!trimmed) continue;
+
+        if (trimmed.length <= maxLength) {
+            chunks.push(trimmed);
+            continue;
+        }
+
+        // Split long paragraphs by sentence boundaries.
+        const parts = trimmed.split(/(?<=[.!?…])\s+/);
+        let current = '';
+        for (const part of parts) {
+            if (!current) {
+                current = part;
+            } else if (current.length + 1 + part.length <= maxLength) {
+                current += ' ' + part;
+            } else {
+                chunks.push(current);
+                current = part;
+            }
+        }
+        if (current) chunks.push(current);
+    }
+
+    return chunks.filter(c => c.length > 0);
+}
+
+// Calls Edge TTS via WebSocket and resolves with an MP3 Blob.
+// No API key required — uses the same token the Edge browser uses internally.
+function synthesizeEdgeTTS(text, voiceId, ratePercent) {
+    return new Promise((resolve, reject) => {
+        const token = '6A5AA1D4EAFF4E9FB37E23D68491D6F4';
+        const connId = generateUUID();
+        const url = `wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1?trustedclienttoken=${token}&ConnectionId=${connId}`;
+
+        let ws;
+        try {
+            ws = new WebSocket(url);
+        } catch (e) {
+            reject(new Error('No se pudo conectar al servicio de voz'));
+            return;
+        }
+
+        ws.binaryType = 'arraybuffer';
+        const audioChunks = [];
+        let finished = false;
+
+        const timeout = setTimeout(() => {
+            if (!finished) {
+                ws.close();
+                reject(new Error('Tiempo de espera agotado'));
+            }
+        }, 30000);
+
+        ws.onopen = () => {
+            const ts = new Date().toISOString();
+
+            // 1. Speech config
+            ws.send([
+                `X-Timestamp:${ts}`,
+                'Content-Type:application/json; charset=utf-8',
+                'Path:speech.config',
+                '',
+                JSON.stringify({
+                    context: {
+                        synthesis: {
+                            audio: {
+                                metadataoptions: {
+                                    sentenceBoundaryEnabled: 'false',
+                                    wordBoundaryEnabled: 'false',
+                                },
+                                outputFormat: 'audio-24khz-48kbitrate-mono-mp3',
+                            },
+                        },
+                    },
+                }),
+            ].join('\r\n'));
+
+            // 2. SSML payload
+            const langCode = voiceId.substring(0, 5); // e.g. "es-MX"
+            const rateStr = (ratePercent >= 0 ? '+' : '') + ratePercent + '%';
+            const ssml = `<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='${langCode}'><voice name='${voiceId}'><prosody rate='${rateStr}'>${escapeXml(text)}</prosody></voice></speak>`;
+
+            ws.send([
+                `X-RequestId:${generateUUID()}`,
+                'Content-Type:application/ssml+xml',
+                `X-Timestamp:${ts}`,
+                'Path:ssml',
+                '',
+                ssml,
+            ].join('\r\n'));
+        };
+
+        ws.onmessage = (event) => {
+            if (event.data instanceof ArrayBuffer) {
+                const data = new Uint8Array(event.data);
+                const headerLen = (data[0] << 8) | data[1];
+                const header = new TextDecoder().decode(data.slice(2, 2 + headerLen));
+
+                if (header.includes('Path:audio')) {
+                    const audio = data.slice(2 + headerLen);
+                    if (audio.length > 0) audioChunks.push(audio);
+                }
+            } else if (typeof event.data === 'string' && event.data.includes('Path:turn.end')) {
+                finished = true;
+                clearTimeout(timeout);
+                ws.close();
+
+                const totalLen = audioChunks.reduce((n, c) => n + c.length, 0);
+                const combined = new Uint8Array(totalLen);
+                let offset = 0;
+                for (const chunk of audioChunks) {
+                    combined.set(chunk, offset);
+                    offset += chunk.length;
+                }
+
+                resolve(new Blob([combined], { type: 'audio/mpeg' }));
+            }
+        };
+
+        ws.onerror = () => {
+            clearTimeout(timeout);
+            reject(new Error('Error de conexión con el servicio de voz'));
+        };
+
+        ws.onclose = () => {
+            clearTimeout(timeout);
+            if (!finished && audioChunks.length === 0) {
+                reject(new Error('Conexión cerrada sin datos de audio'));
+            }
+        };
+    });
+}
+
 class TextReader {
     constructor() {
-        this.synth = window.speechSynthesis;
-        this.utterance = null;
+        this.isPlaying = false;
         this.isPaused = false;
-        this.currentText = '';
-        this.currentIndex = 0;
-        this.voices = [];
+        this.stopRequested = false;
         this.selectedVoiceId = null;
-        this.currentPlayingText = '';
-        this.audioContext = null;
-        this.silentAudio = null;
+        this.chunks = [];
+        this.currentChunkIndex = 0;
+        this.currentBlobUrl = null;
 
         this.initElements();
+        this.initAudioElement();
         this.initEventListeners();
-        this.checkSpeechSupport();
         this.initVoices();
         this.initMediaSession();
-        this.initAudioRouting();
     }
 
     initElements() {
@@ -56,16 +226,24 @@ class TextReader {
         this.status = document.getElementById('status');
     }
 
+    initAudioElement() {
+        this.audio = document.getElementById('audioPlayer');
+        this.audio.addEventListener('ended', () => this.onChunkEnded());
+        this.audio.addEventListener('error', () => {
+            if (!this.stopRequested && this.isPlaying) {
+                this.showStatus('Error al reproducir el audio.', 'error');
+                this.resetState();
+            }
+        });
+    }
+
     initEventListeners() {
         this.playBtn.addEventListener('click', () => this.play());
         this.pauseBtn.addEventListener('click', () => this.pause());
         this.stopBtn.addEventListener('click', () => this.stop());
+
         this.speedRange.addEventListener('input', (e) => {
-            const speed = parseFloat(e.target.value);
-            this.speedValue.textContent = speed.toFixed(1) + 'x';
-            if (this.utterance) {
-                this.utterance.rate = speed;
-            }
+            this.speedValue.textContent = parseFloat(e.target.value).toFixed(1) + 'x';
         });
 
         if (this.voiceTrigger && this.voicePanel) {
@@ -86,7 +264,7 @@ class TextReader {
                 e.preventDefault();
                 if (this.isPaused) {
                     this.play();
-                } else if (this.synth.speaking && !this.synth.paused) {
+                } else if (this.isPlaying) {
                     this.pause();
                 }
             }
@@ -107,87 +285,37 @@ class TextReader {
         this.voiceTrigger.setAttribute('aria-expanded', 'false');
     }
 
-    checkSpeechSupport() {
-        if (!('speechSynthesis' in window)) {
-            this.showStatus('Tu navegador no soporta la síntesis de voz.', 'error');
-            this.playBtn.disabled = true;
-            return false;
-        }
-        return true;
-    }
-
     initVoices() {
-        if (!this.checkSpeechSupport() || !this.voiceTriggerLabel) return;
+        const saved = localStorage.getItem(STORAGE_PREFERRED);
+        const isValidVoice = EDGE_TTS_VOICES.some(v => v.id === saved);
+        this.selectedVoiceId = isValidVoice ? saved : DEFAULT_VOICE_ID;
 
-        const populateVoices = () => {
-            const voices = this.synth.getVoices();
-            if (!voices || voices.length === 0) {
-                this.voiceTriggerLabel.textContent = 'Cargando voces...';
-                return;
-            }
+        const favorites = getFavorites();
+        const favoriteVoices = EDGE_TTS_VOICES.filter(v => favorites.includes(v.id));
+        const hasFavorites = favoriteVoices.length > 0;
 
-            this.voices = voices
-                .slice()
-                .sort((a, b) => a.lang.localeCompare(b.lang) || a.name.localeCompare(b.name));
+        const favoritesSection = this.voiceListFavorites.closest('.voice-section');
+        favoritesSection.classList.toggle('voice-section-empty', !hasFavorites);
 
-            const favorites = getFavorites();
-            this.selectedVoiceId = localStorage.getItem(STORAGE_PREFERRED) || null;
+        this.voiceListFavorites.innerHTML = '';
+        this.voiceListAll.innerHTML = '';
 
-            const favoriteVoices = this.voices.filter((v) => favorites.includes(getVoiceId(v)));
-            const hasFavorites = favoriteVoices.length > 0;
+        favoriteVoices.forEach(v => {
+            this.voiceListFavorites.appendChild(this.createVoiceItem(v, true));
+        });
 
-            if (!this.selectedVoiceId && favoriteVoices.length) {
-                this.selectedVoiceId = getVoiceId(favoriteVoices[0]);
-                localStorage.setItem(STORAGE_PREFERRED, this.selectedVoiceId);
-            }
-            if (!this.selectedVoiceId) {
-                const firstEs = this.voices.find((v) => v.lang.toLowerCase().startsWith('es'));
-                this.selectedVoiceId = firstEs ? getVoiceId(firstEs) : getVoiceId(this.voices[0]);
-                localStorage.setItem(STORAGE_PREFERRED, this.selectedVoiceId);
-            }
+        EDGE_TTS_VOICES.forEach(v => {
+            this.voiceListAll.appendChild(this.createVoiceItem(v, favorites.includes(v.id)));
+        });
 
-            this.updateVoiceTriggerLabel();
-
-            const favoritesSection = this.voiceListFavorites.closest('.voice-section');
-            const allSection = this.voiceListAll.closest('.voice-section');
-            if (hasFavorites) {
-                favoritesSection.classList.remove('voice-section-empty');
-            } else {
-                favoritesSection.classList.add('voice-section-empty');
-            }
-
-            this.voiceListFavorites.innerHTML = '';
-            this.voiceListAll.innerHTML = '';
-
-            favoriteVoices.forEach((voice) => {
-                this.voiceListFavorites.appendChild(
-                    this.createVoiceItem(voice, true)
-                );
-            });
-
-            this.voices.forEach((voice) => {
-                this.voiceListAll.appendChild(
-                    this.createVoiceItem(voice, favorites.includes(getVoiceId(voice)))
-                );
-            });
-        };
-
-        const populate = () => {
-            populateVoices();
-        };
-
-        populate();
-        if (typeof this.synth.onvoiceschanged !== 'undefined') {
-            this.synth.onvoiceschanged = populate;
-        }
+        this.updateVoiceTriggerLabel();
     }
 
     createVoiceItem(voice, isFavorite) {
-        const id = getVoiceId(voice);
         const item = document.createElement('button');
         item.type = 'button';
         item.className = 'voice-item';
-        item.setAttribute('data-voice-id', id);
+        item.setAttribute('data-voice-id', voice.id);
 
         const star = document.createElement('span');
         star.className = 'voice-item-star' + (isFavorite ? ' is-favorite' : '');
@@ -197,7 +325,7 @@ class TextReader {
         star.addEventListener('click', (e) => {
             e.preventDefault();
             e.stopPropagation();
-            this.toggleFavorite(id);
+            this.toggleFavorite(voice.id);
         });
 
         const label = document.createElement('span');
@@ -209,7 +337,7 @@ class TextReader {
 
         item.addEventListener('click', (e) => {
             if (e.target.classList.contains('voice-item-star')) return;
-            this.selectVoice(id);
+            this.selectVoice(voice.id);
             this.closeVoicePanel();
         });
 
@@ -218,11 +346,7 @@ class TextReader {
 
     toggleFavorite(voiceId) {
         let fav = getFavorites();
-        if (fav.includes(voiceId)) {
-            fav = fav.filter((id) => id !== voiceId);
-        } else {
-            fav = [...fav, voiceId];
-        }
+        fav = fav.includes(voiceId) ? fav.filter(id => id !== voiceId) : [...fav, voiceId];
         setFavorites(fav);
         this.initVoices();
     }
@@ -236,155 +360,149 @@ class TextReader {
 
     updateVoiceTriggerLabel() {
         if (!this.voiceTriggerLabel) return;
-        if (!this.selectedVoiceId || !this.voices.length) {
-            this.voiceTriggerLabel.textContent = 'Elegir voz';
+        const voice = EDGE_TTS_VOICES.find(v => v.id === this.selectedVoiceId);
+        this.voiceTriggerLabel.textContent = voice ? `${voice.name} (${voice.lang})` : 'Elegir voz';
+    }
+
+    getRatePercent() {
+        return Math.round((parseFloat(this.speedRange.value) - 1) * 100);
+    }
+
+    async play() {
+        // Resume from pause
+        if (this.isPaused) {
+            this.audio.play();
+            this.isPaused = false;
+            this.updateButtons();
+            this.updateMediaSessionState('playing');
+            this.showStatus('Reanudando...', 'info');
             return;
         }
-        const voice = this.voices.find((v) => getVoiceId(v) === this.selectedVoiceId);
-        this.voiceTriggerLabel.textContent = voice
-            ? `${voice.name} (${voice.lang})`
-            : 'Elegir voz';
-    }
 
-    initMediaSession() {
-        if (!('mediaSession' in navigator)) {
-            console.log('MediaSession API no disponible');
+        const text = this.textInput.value.trim();
+        if (!text) {
+            this.showStatus('Por favor, ingresa algún texto para leer.', 'error');
             return;
         }
 
-        const mediaSession = navigator.mediaSession;
+        this.resetState();
+        this.chunks = splitIntoChunks(text);
 
-        // Configurar acciones disponibles
-        try {
-            mediaSession.setActionHandler('play', () => {
-                this.play();
-            });
-
-            mediaSession.setActionHandler('pause', () => {
-                this.pause();
-            });
-
-            mediaSession.setActionHandler('stop', () => {
-                this.stop();
-            });
-
-            // Prevenir acciones no soportadas
-            mediaSession.setActionHandler('seekbackward', null);
-            mediaSession.setActionHandler('seekforward', null);
-            mediaSession.setActionHandler('seekto', null);
-            mediaSession.setActionHandler('previoustrack', null);
-            mediaSession.setActionHandler('nexttrack', null);
-        } catch (error) {
-            console.log('Error al configurar MediaSession:', error);
+        if (this.chunks.length === 0) {
+            this.showStatus('No hay texto para leer.', 'error');
+            return;
         }
+
+        this.isPlaying = true;
+        this.stopRequested = false;
+        this.updateButtons();
+        this.updateMediaSessionMetadata(text);
+        this.updateMediaSessionState('playing');
+
+        this.playChunk(0);
     }
 
-    updateMediaSessionMetadata(text = null) {
-        if (!('mediaSession' in navigator)) return;
-
-        const displayText = text || this.currentPlayingText || 'Lector de Textos';
-        const voice = this.voices.find((v) => getVoiceId(v) === this.selectedVoiceId);
-        const voiceName = voice ? voice.name : 'Voz del sistema';
-
-        try {
-            navigator.mediaSession.metadata = new MediaMetadata({
-                title: displayText.length > 100 ? displayText.substring(0, 97) + '...' : displayText,
-                artist: voiceName,
-                album: 'Lector de Textos',
-                artwork: [
-                    {
-                        src: './icon-192.png',
-                        sizes: '192x192',
-                        type: 'image/png'
-                    },
-                    {
-                        src: './icon-512.png',
-                        sizes: '512x512',
-                        type: 'image/png'
-                    }
-                ]
-            });
-        } catch (error) {
-            console.log('Error al actualizar metadatos de MediaSession:', error);
-        }
-    }
-
-    updateMediaSessionState(state) {
-        if (!('mediaSession' in navigator)) return;
-
-        try {
-            navigator.mediaSession.playbackState = state; // 'none', 'paused', 'playing'
-        } catch (error) {
-            console.log('Error al actualizar estado de MediaSession:', error);
-        }
-    }
-
-    initAudioRouting() {
-        // Crear un contexto de audio para forzar el enrutamiento a la salida activa
-        // Esto ayuda a que iOS enrute el audio a CarPlay/Bluetooth
-        try {
-            const AudioContext = window.AudioContext || window.webkitAudioContext;
-            if (AudioContext) {
-                this.audioContext = new AudioContext();
-                
-                // Crear un oscilador silencioso para mantener el contexto activo
-                // Esto ayuda a que iOS reconozca que hay audio activo
-                const oscillator = this.audioContext.createOscillator();
-                const gainNode = this.audioContext.createGain();
-                
-                oscillator.frequency.value = 0; // Frecuencia 0 = silencio
-                gainNode.gain.value = 0; // Sin volumen
-                
-                oscillator.connect(gainNode);
-                gainNode.connect(this.audioContext.destination);
-                
-                // Guardar referencia para poder detenerlo después
-                this.silentAudio = { oscillator, gainNode };
+    async playChunk(index) {
+        if (this.stopRequested || index >= this.chunks.length) {
+            if (!this.stopRequested) {
+                this.showStatus('Lectura completada.', 'info');
+                this.resetState();
             }
-        } catch (error) {
-            console.log('No se pudo inicializar el contexto de audio:', error);
+            return;
+        }
+
+        this.currentChunkIndex = index;
+        const total = this.chunks.length;
+        this.showStatus(
+            total > 1 ? `Generando audio... (${index + 1}/${total})` : 'Generando audio...',
+            'info'
+        );
+
+        try {
+            const blob = await synthesizeEdgeTTS(
+                this.chunks[index],
+                this.selectedVoiceId,
+                this.getRatePercent()
+            );
+
+            if (this.stopRequested) return;
+
+            if (this.currentBlobUrl) {
+                URL.revokeObjectURL(this.currentBlobUrl);
+            }
+            this.currentBlobUrl = URL.createObjectURL(blob);
+            this.audio.src = this.currentBlobUrl;
+
+            this.showStatus(
+                total > 1 ? `Leyendo... (${index + 1}/${total})` : 'Leyendo...',
+                'info'
+            );
+
+            await this.audio.play();
+        } catch (err) {
+            if (this.stopRequested) return;
+            console.error('Edge TTS error:', err);
+            this.showStatus('Error: ' + err.message, 'error');
+            this.resetState();
         }
     }
 
-    activateAudioContext() {
-        // Activar el contexto de audio si está suspendido
-        // Esto es necesario en iOS para que el audio se enrute correctamente
-        if (this.audioContext && this.audioContext.state === 'suspended') {
-            this.audioContext.resume().catch(err => {
-                console.log('Error al reactivar contexto de audio:', err);
-            });
-        }
-        
-        // Iniciar el oscilador silencioso si no está corriendo
-        if (this.silentAudio && this.audioContext) {
-            try {
-                if (this.audioContext.state !== 'closed') {
-                    this.silentAudio.oscillator.start(0);
-                }
-            } catch (e) {
-                // Ya está corriendo o hay un error
-            }
+    onChunkEnded() {
+        if (this.stopRequested || !this.isPlaying) return;
+        const next = this.currentChunkIndex + 1;
+        if (next < this.chunks.length) {
+            this.playChunk(next);
+        } else {
+            this.showStatus('Lectura completada.', 'info');
+            this.resetState();
         }
     }
 
-    deactivateAudioContext() {
-        // Detener el oscilador silencioso cuando no hay reproducción
-        if (this.silentAudio && this.silentAudio.oscillator) {
-            try {
-                this.silentAudio.oscillator.stop();
-                // Recrear para futuras reproducciones
-                this.initAudioRouting();
-            } catch (e) {
-                // Ignorar errores al detener
-            }
+    pause() {
+        if (!this.isPlaying || this.isPaused) return;
+        this.audio.pause();
+        this.isPaused = true;
+        this.updateButtons();
+        this.updateMediaSessionState('paused');
+        this.showStatus('Pausado', 'info');
+    }
+
+    stop() {
+        this.stopRequested = true;
+        this.resetState();
+        this.showStatus('Lectura detenida.', 'info');
+    }
+
+    resetState() {
+        this.isPlaying = false;
+        this.isPaused = false;
+        this.chunks = [];
+        this.currentChunkIndex = 0;
+
+        this.audio.pause();
+        this.audio.src = '';
+
+        if (this.currentBlobUrl) {
+            URL.revokeObjectURL(this.currentBlobUrl);
+            this.currentBlobUrl = null;
         }
+
+        this.updateButtons();
+        this.updateMediaSessionState('none');
+    }
+
+    updateButtons() {
+        const activelyPlaying = this.isPlaying && !this.isPaused;
+        this.playBtn.disabled = activelyPlaying;
+        this.pauseBtn.disabled = !activelyPlaying;
+        this.stopBtn.disabled = !this.isPlaying && !this.isPaused;
     }
 
     showStatus(message, type = '') {
         this.status.textContent = message;
         this.status.className = 'status' + (type ? ' ' + type : '');
-        
-        if (message) {
+
+        if (message && type !== 'info') {
             setTimeout(() => {
                 if (this.status.textContent === message) {
                     this.status.textContent = '';
@@ -394,132 +512,46 @@ class TextReader {
         }
     }
 
-    play() {
-        const text = this.textInput.value.trim();
-        
-        if (!text) {
-            this.showStatus('Por favor, ingresa algún texto para leer.', 'error');
-            return;
-        }
-
-        // Si está pausado, reanudar
-        if (this.isPaused && this.utterance) {
-            this.synth.resume();
-            this.isPaused = false;
-            this.updateButtons();
-            this.updateMediaSessionState('playing');
-            this.showStatus('Reanudando lectura...', 'info');
-            return;
-        }
-
-        // Detener cualquier lectura anterior
-        this.synth.cancel();
-
-        // Guardar texto para mostrar en MediaSession
-        this.currentPlayingText = text;
-        this.currentText = text;
-
-        // Crear nueva utterance
-        this.utterance = new SpeechSynthesisUtterance(text);
-        
-        // Configurar voz según selección del usuario
-        const voices = this.voices.length ? this.voices : this.synth.getVoices();
-        let selectedVoice = null;
-
-        if (voices && voices.length && this.selectedVoiceId) {
-            selectedVoice = voices.find((v) => getVoiceId(v) === this.selectedVoiceId);
-        }
-        if (!selectedVoice && voices && voices.length) {
-            selectedVoice = voices.find((v) => v.lang.toLowerCase().startsWith('es')) || voices[0];
-        }
-
-        if (selectedVoice) {
-            this.utterance.voice = selectedVoice;
-            this.utterance.lang = selectedVoice.lang;
-        } else {
-            this.utterance.lang = 'es-ES';
-        }
-
-        // Configurar propiedades
-        this.utterance.rate = parseFloat(this.speedRange.value);
-        this.utterance.pitch = 1;
-        this.utterance.volume = 1;
-
-        // Activar contexto de audio para enrutamiento correcto
-        this.activateAudioContext();
-
-        // Actualizar MediaSession antes de iniciar
-        this.updateMediaSessionMetadata(text);
-        this.updateMediaSessionState('playing');
-
-        // Event listeners
-        this.utterance.onstart = () => {
-            this.showStatus('Leyendo...', 'info');
-            this.updateButtons();
-            this.updateMediaSessionState('playing');
-            this.activateAudioContext();
-        };
-
-        this.utterance.onend = () => {
-            this.showStatus('Lectura completada.', 'info');
-            this.utterance = null;
-            this.isPaused = false;
-            this.updateButtons();
-            this.updateMediaSessionState('none');
-            // Mantener el contexto activo por un momento para evitar cortes
-            setTimeout(() => {
-                if (!this.synth.speaking) {
-                    this.deactivateAudioContext();
-                }
-            }, 500);
-        };
-
-        this.utterance.onerror = (event) => {
-            this.showStatus('Error al leer el texto: ' + event.error, 'error');
-            this.utterance = null;
-            this.isPaused = false;
-            this.updateButtons();
-            this.updateMediaSessionState('none');
-            this.deactivateAudioContext();
-        };
-
-        // Iniciar lectura
-        this.synth.speak(this.utterance);
-        this.updateButtons();
-    }
-
-    pause() {
-        if (this.synth.speaking && !this.synth.paused) {
-            this.synth.pause();
-            this.isPaused = true;
-            this.showStatus('Pausado', 'info');
-            this.updateButtons();
-            this.updateMediaSessionState('paused');
+    initMediaSession() {
+        if (!('mediaSession' in navigator)) return;
+        try {
+            navigator.mediaSession.setActionHandler('play', () => this.play());
+            navigator.mediaSession.setActionHandler('pause', () => this.pause());
+            navigator.mediaSession.setActionHandler('stop', () => this.stop());
+            navigator.mediaSession.setActionHandler('seekbackward', null);
+            navigator.mediaSession.setActionHandler('seekforward', null);
+            navigator.mediaSession.setActionHandler('seekto', null);
+            navigator.mediaSession.setActionHandler('previoustrack', null);
+            navigator.mediaSession.setActionHandler('nexttrack', null);
+        } catch (e) {
+            console.log('MediaSession no disponible:', e);
         }
     }
 
-    stop() {
-        this.synth.cancel();
-        this.utterance = null;
-        this.isPaused = false;
-        this.currentPlayingText = '';
-        this.showStatus('Lectura detenida.', 'info');
-        this.updateButtons();
-        this.updateMediaSessionState('none');
-        this.deactivateAudioContext();
+    updateMediaSessionMetadata(text) {
+        if (!('mediaSession' in navigator)) return;
+        const voice = EDGE_TTS_VOICES.find(v => v.id === this.selectedVoiceId);
+        try {
+            navigator.mediaSession.metadata = new MediaMetadata({
+                title: text.length > 100 ? text.substring(0, 97) + '...' : text,
+                artist: voice ? voice.name : 'Voz',
+                album: 'Lector de Textos',
+                artwork: [
+                    { src: './icon-192.png', sizes: '192x192', type: 'image/png' },
+                    { src: './icon-512.png', sizes: '512x512', type: 'image/png' },
+                ],
+            });
+        } catch (e) {}
     }
 
-    updateButtons() {
-        const isSpeaking = this.synth.speaking && !this.synth.paused;
-        const isPaused = this.synth.speaking && this.synth.paused;
-
-        this.playBtn.disabled = isSpeaking;
-        this.pauseBtn.disabled = !isSpeaking && !isPaused;
-        this.stopBtn.disabled = !this.synth.speaking;
+    updateMediaSessionState(state) {
+        if (!('mediaSession' in navigator)) return;
+        try {
+            navigator.mediaSession.playbackState = state;
+        } catch (e) {}
     }
 }
 
-// Inicializar cuando el DOM esté listo
 document.addEventListener('DOMContentLoaded', () => {
     new TextReader();
 });
