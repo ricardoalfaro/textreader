@@ -1,4 +1,4 @@
-const CACHE_NAME = 'lector-textos-v1';
+const CACHE_NAME = 'lector-textos-v2';
 const urlsToCache = [
   '/',
   '/index.html',
