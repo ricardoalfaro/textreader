@@ -1,5 +1,7 @@
 const STORAGE_FAVORITES = 'lectorTextos.favoriteVoices';
 const STORAGE_PREFERRED = 'preferredVoiceURI';
+const STORAGE_HISTORY = 'lectorTextos.history';
+const STORAGE_THEME = 'lectorTextos.theme';
 
 function getVoiceId(voice) {
     return voice.voiceURI || `${voice.name}__${voice.lang}`;
@@ -26,7 +28,6 @@ class TextReader {
         this.utterance = null;
         this.isPaused = false;
         this.currentText = '';
-        this.currentIndex = 0;
         this.voices = [];
         this.selectedVoiceId = null;
         this.currentPlayingText = '';
@@ -34,32 +35,160 @@ class TextReader {
         this.silentAudio = null;
 
         this.initElements();
+        this.initTheme();
+        this.initTabs();
         this.initEventListeners();
         this.checkSpeechSupport();
         this.initVoices();
         this.initMediaSession();
         this.initAudioRouting();
+        this.initHistory();
+        this.updateStats();
     }
 
     initElements() {
+        // Core Inputs
         this.textInput = document.getElementById('textInput');
+        this.urlInput = document.getElementById('urlInput');
+        this.extractionStatus = document.getElementById('extractionStatus');
+        
+        // Tabs Elements
+        this.tabEditBtn = document.getElementById('tabEditBtn');
+        this.tabReadBtn = document.getElementById('tabReadBtn');
+        this.paneEdit = document.getElementById('paneEdit');
+        this.paneRead = document.getElementById('paneRead');
+        this.readerCanvas = document.getElementById('readerCanvas');
+        
+        // Upload Elements
+        this.dropZone = document.getElementById('dropZone');
+        this.fileInput = document.getElementById('fileInput');
+        
+        // Playback controls
         this.playBtn = document.getElementById('playBtn');
         this.pauseBtn = document.getElementById('pauseBtn');
         this.stopBtn = document.getElementById('stopBtn');
+        this.clearBtn = document.getElementById('clearBtn');
+        this.saveTextBtn = document.getElementById('saveTextBtn');
+        
+        // Voice Panel controls
         this.voiceTrigger = document.getElementById('voiceTrigger');
         this.voiceTriggerLabel = document.getElementById('voiceTriggerLabel');
         this.voicePanel = document.getElementById('voicePanel');
+        this.voiceSearch = document.getElementById('voiceSearch');
         this.voiceListFavorites = document.getElementById('voiceListFavorites');
         this.voiceListAll = document.getElementById('voiceListAll');
+        
+        // Parameters
         this.speedRange = document.getElementById('speedRange');
         this.speedValue = document.getElementById('speedValue');
+        this.pitchRange = document.getElementById('pitchRange');
+        this.pitchValue = document.getElementById('pitchValue');
+        
+        // Stats
+        this.wordCountVal = document.getElementById('wordCountVal');
+        this.charCountVal = document.getElementById('charCountVal');
+        this.readingTimeVal = document.getElementById('readingTimeVal');
+        
+        // History List
+        this.historyList = document.getElementById('historyList');
+        
+        // Theme & Miscellaneous
+        this.themeToggleBtn = document.getElementById('themeToggleBtn');
+        this.themeIcon = document.getElementById('themeIcon');
+        this.visualizer = document.getElementById('visualizer');
+        this.visualizerLabel = document.getElementById('visualizerLabel');
         this.status = document.getElementById('status');
+        this.errorMessage = document.getElementById('errorMessage');
+        this.openSafariBtn = document.getElementById('openSafariBtn');
+        this.dismissErrorBtn = document.getElementById('dismissErrorBtn');
+    }
+
+    // Theme logic
+    initTheme() {
+        const savedTheme = localStorage.getItem(STORAGE_THEME) || 'dark';
+        if (savedTheme === 'light') {
+            document.body.classList.add('theme-light');
+            this.updateThemeIcon('light');
+        } else {
+            document.body.classList.remove('theme-light');
+            this.updateThemeIcon('dark');
+        }
+    }
+
+    toggleTheme() {
+        const isLight = document.body.classList.toggle('theme-light');
+        const nextTheme = isLight ? 'light' : 'dark';
+        localStorage.setItem(STORAGE_THEME, nextTheme);
+        this.updateThemeIcon(nextTheme);
+        this.showStatus(`Modo ${nextTheme === 'light' ? 'claro' : 'oscuro'} activado.`, 'success');
+    }
+
+    updateThemeIcon(theme) {
+        if (!this.themeIcon) return;
+        if (theme === 'light') {
+            // Moon icon for switching back to dark
+            this.themeIcon.innerHTML = `
+                <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+            `;
+        } else {
+            // Sun icon for switching to light
+            this.themeIcon.innerHTML = `
+                <circle cx="12" cy="12" r="5"></circle>
+                <line x1="12" y1="1" x2="12" y2="3"></line>
+                <line x1="12" y1="21" x2="12" y2="23"></line>
+                <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
+                <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
+                <line x1="1" y1="12" x2="3" y2="12"></line>
+                <line x1="21" y1="12" x2="23" y2="12"></line>
+                <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line>
+                <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
+            `;
+        }
+    }
+
+    // Tabs Nav logic
+    initTabs() {
+        if (!this.tabEditBtn || !this.tabReadBtn) return;
+        
+        const switchTab = (tabName) => {
+            if (tabName === 'edit') {
+                this.tabEditBtn.classList.add('active');
+                this.tabReadBtn.classList.remove('active');
+                this.paneEdit.classList.add('active');
+                this.paneRead.classList.remove('active');
+            } else {
+                this.tabEditBtn.classList.remove('active');
+                this.tabReadBtn.classList.add('active');
+                this.paneEdit.classList.remove('active');
+                this.paneRead.classList.add('active');
+                this.renderReaderCanvas();
+            }
+        };
+
+        this.tabEditBtn.addEventListener('click', () => switchTab('edit'));
+        this.tabReadBtn.addEventListener('click', () => switchTab('read'));
     }
 
     initEventListeners() {
         this.playBtn.addEventListener('click', () => this.play());
         this.pauseBtn.addEventListener('click', () => this.pause());
         this.stopBtn.addEventListener('click', () => this.stop());
+        this.clearBtn.addEventListener('click', () => this.clear());
+        this.saveTextBtn.addEventListener('click', () => this.handleSaveText());
+        
+        // Text changes
+        this.textInput.addEventListener('input', () => {
+            this.updateStats();
+            this.renderReaderCanvas();
+        });
+        
+        // Extractor events
+        this.urlInput.addEventListener('paste', (e) => this.handleUrlPaste(e));
+        this.urlInput.addEventListener('input', (e) => this.handleUrlInput(e));
+        this.openSafariBtn.addEventListener('click', () => this.openInSafari());
+        this.dismissErrorBtn.addEventListener('click', () => this.dismissError());
+        
+        // Sliders events
         this.speedRange.addEventListener('input', (e) => {
             const speed = parseFloat(e.target.value);
             this.speedValue.textContent = speed.toFixed(1) + 'x';
@@ -67,7 +196,44 @@ class TextReader {
                 this.utterance.rate = speed;
             }
         });
+        this.pitchRange.addEventListener('input', (e) => {
+            const pitch = parseFloat(e.target.value);
+            this.pitchValue.textContent = pitch.toFixed(1) + 'x';
+            if (this.utterance) {
+                this.utterance.pitch = pitch;
+            }
+        });
+        
+        // Theme toggle
+        this.themeToggleBtn.addEventListener('click', () => this.toggleTheme());
 
+        // File drag and drop
+        if (this.dropZone && this.fileInput) {
+            this.dropZone.addEventListener('click', () => this.fileInput.click());
+            this.fileInput.addEventListener('change', (e) => this.handleFileSelect(e));
+            
+            this.dropZone.addEventListener('dragover', (e) => {
+                e.preventDefault();
+                this.dropZone.classList.add('dragover');
+            });
+            this.dropZone.addEventListener('dragleave', () => {
+                this.dropZone.classList.remove('dragover');
+            });
+            this.dropZone.addEventListener('drop', (e) => {
+                e.preventDefault();
+                this.dropZone.classList.remove('dragover');
+                if (e.dataTransfer.files.length) {
+                    this.handleFile(e.dataTransfer.files[0]);
+                }
+            });
+        }
+
+        // Voice search filter
+        if (this.voiceSearch) {
+            this.voiceSearch.addEventListener('input', (e) => this.handleVoiceSearch(e));
+        }
+
+        // Dropdown toggle
         if (this.voiceTrigger && this.voicePanel) {
             this.voiceTrigger.addEventListener('click', (e) => {
                 e.stopPropagation();
@@ -81,8 +247,9 @@ class TextReader {
             });
         }
 
+        // Keyboard shortcuts
         document.addEventListener('keydown', (e) => {
-            if (e.code === 'Space' && document.activeElement !== this.textInput) {
+            if (e.code === 'Space' && document.activeElement !== this.textInput && document.activeElement !== this.urlInput && document.activeElement !== this.voiceSearch) {
                 e.preventDefault();
                 if (this.isPaused) {
                     this.play();
@@ -93,10 +260,305 @@ class TextReader {
         });
     }
 
+    // Drag-and-Drop file uploads
+    handleFileSelect(e) {
+        if (e.target.files.length) {
+            this.handleFile(e.target.files[0]);
+        }
+    }
+
+    handleFile(file) {
+        const extension = file.name.split('.').pop().toLowerCase();
+        
+        if (extension === 'txt') {
+            const reader = new FileReader();
+            reader.onload = (e) => {
+                this.textInput.value = e.target.result;
+                this.updateStats();
+                this.renderReaderCanvas();
+                this.showStatus('Archivo de texto cargado.', 'success');
+            };
+            reader.readAsText(file);
+        } else if (extension === 'pdf') {
+            const reader = new FileReader();
+            reader.onload = async (e) => {
+                const arrayBuffer = e.target.result;
+                try {
+                    this.setExtracting(true);
+                    const extractedText = await this.extractPdfFromBuffer(arrayBuffer);
+                    if (extractedText && extractedText.trim()) {
+                        this.textInput.value = extractedText;
+                        this.updateStats();
+                        this.renderReaderCanvas();
+                        this.showStatus('Documento PDF cargado exitosamente.', 'success');
+                    } else {
+                        this.showStatus('No se pudo extraer texto de este archivo PDF.', 'error');
+                    }
+                } catch (err) {
+                    console.error(err);
+                    this.showStatus(`Error al procesar el PDF: ${err.message}`, 'error');
+                } finally {
+                    this.setExtracting(false);
+                }
+            };
+            reader.readAsArrayBuffer(file);
+        } else {
+            this.showStatus('Formato no soportado. Por favor, sube un archivo PDF o TXT.', 'error');
+        }
+    }
+
+    async extractPdfFromBuffer(arrayBuffer) {
+        try {
+            if (typeof pdfjsLib !== 'undefined') {
+                pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+            } else {
+                throw new Error('PDF.js no está disponible');
+            }
+
+            const loadingTask = pdfjsLib.getDocument({
+                data: arrayBuffer,
+                cMapUrl: 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/cmaps/',
+                cMapPacked: true
+            });
+
+            const pdf = await loadingTask.promise;
+            let fullText = '';
+
+            for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
+                const page = await pdf.getPage(pageNum);
+                const textContent = await page.getTextContent();
+
+                const pageText = textContent.items
+                    .map(item => item.str)
+                    .join(' ')
+                    .replace(/\s+/g, ' ');
+
+                fullText += pageText + '\n\n';
+            }
+
+            return fullText.trim();
+        } catch (error) {
+            throw new Error(`Error al procesar PDF local: ${error.message}`);
+        }
+    }
+
+    // Interactive Mode Highlighting Logic
+    tokenizeText(text) {
+        const tokens = [];
+        let lastIndex = 0;
+        // Accents, ñ, u umlaut, and letters/numbers
+        const wordRegex = /[\wáéíóúÁÉÍÓÚñÑüÜ]+/g;
+        let match;
+        
+        while ((match = wordRegex.exec(text)) !== null) {
+            if (match.index > lastIndex) {
+                tokens.push({
+                    isWord: false,
+                    text: text.substring(lastIndex, match.index)
+                });
+            }
+            tokens.push({
+                isWord: true,
+                text: match[0],
+                startIndex: match.index,
+                endIndex: match.index + match[0].length
+            });
+            lastIndex = wordRegex.lastIndex;
+        }
+        
+        if (lastIndex < text.length) {
+            tokens.push({
+                isWord: false,
+                text: text.substring(lastIndex)
+            });
+        }
+        return tokens;
+    }
+
+    renderReaderCanvas() {
+        const text = this.textInput.value.trim();
+        if (!text) {
+            this.readerCanvas.innerHTML = `
+                <div class="reader-empty">
+                    <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <circle cx="12" cy="12" r="10"></circle>
+                        <polygon points="10 8 16 12 10 16 10 8"></polygon>
+                    </svg>
+                    <p>Escribe texto y presiona "Reproducir" para activar el Modo Enfoque.</p>
+                </div>
+            `;
+            return;
+        }
+
+        const tokens = this.tokenizeText(text);
+        const html = tokens.map(token => {
+            if (token.isWord) {
+                return `<span class="reader-word" id="word-${token.startIndex}" data-start="${token.startIndex}" data-end="${token.endIndex}">${token.text}</span>`;
+            } else {
+                return token.text
+                    .replace(/&/g, '&amp;')
+                    .replace(/</g, '&lt;')
+                    .replace(/>/g, '&gt;')
+                    .replace(/\n/g, '<br>');
+            }
+        }).join('');
+        
+        this.readerCanvas.innerHTML = html;
+    }
+
+    highlightWord(charIndex) {
+        if (!this.readerCanvas) return;
+        
+        // Exact position lookup
+        let activeSpan = document.getElementById(`word-${charIndex}`);
+        
+        // Range position search fallback
+        if (!activeSpan) {
+            const spans = this.readerCanvas.querySelectorAll('.reader-word');
+            for (const span of spans) {
+                const start = parseInt(span.getAttribute('data-start'));
+                const end = parseInt(span.getAttribute('data-end'));
+                if (charIndex >= start && charIndex < end) {
+                    activeSpan = span;
+                    break;
+                }
+            }
+        }
+        
+        if (activeSpan) {
+            this.readerCanvas.querySelectorAll('.reader-word.active').forEach(el => el.classList.remove('active'));
+            activeSpan.classList.add('active');
+            
+            // Smoothly center the active word
+            activeSpan.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+    }
+
+    // History log logic
+    initHistory() {
+        this.renderHistory();
+    }
+
+    handleSaveText() {
+        const text = this.textInput.value.trim();
+        if (!text) {
+            this.showStatus('No hay texto para guardar.', 'error');
+            return;
+        }
+        
+        const title = text.split('\n')[0].substring(0, 30) + (text.length > 30 ? '...' : '');
+        const id = Date.now().toString();
+        const timestamp = new Date().toLocaleDateString();
+        
+        const item = { id, title, text, timestamp };
+        
+        try {
+            const history = this.getHistoryArray();
+            const filtered = history.filter(h => h.text !== text);
+            filtered.unshift(item);
+            if (filtered.length > 10) filtered.pop();
+            localStorage.setItem(STORAGE_HISTORY, JSON.stringify(filtered));
+            
+            this.renderHistory();
+            this.showStatus('Texto guardado en el historial.', 'success');
+        } catch (e) {
+            this.showStatus('No se pudo guardar el texto.', 'error');
+        }
+    }
+
+    getHistoryArray() {
+        try {
+            const raw = localStorage.getItem(STORAGE_HISTORY);
+            return raw ? JSON.parse(raw) : [];
+        } catch {
+            return [];
+        }
+    }
+
+    renderHistory() {
+        if (!this.historyList) return;
+        
+        const history = this.getHistoryArray();
+        
+        if (history.length === 0) {
+            this.historyList.innerHTML = '<div class="history-empty">No hay textos guardados todavía</div>';
+            return;
+        }
+        
+        this.historyList.innerHTML = '';
+        
+        history.forEach(item => {
+            const element = document.createElement('div');
+            element.className = 'history-item';
+            element.addEventListener('click', (e) => {
+                if (e.target.closest('.history-item-delete')) return;
+                this.loadHistoryItem(item);
+            });
+            
+            const details = document.createElement('div');
+            details.className = 'history-item-details';
+            
+            const title = document.createElement('span');
+            title.className = 'history-item-title';
+            title.textContent = item.title;
+            
+            const meta = document.createElement('span');
+            meta.className = 'history-item-meta';
+            meta.textContent = `${item.timestamp} • ${item.text.split(/\s+/).length} pal`;
+            
+            details.appendChild(title);
+            details.appendChild(meta);
+            
+            const delBtn = document.createElement('button');
+            delBtn.className = 'history-item-delete';
+            delBtn.setAttribute('aria-label', 'Eliminar texto');
+            delBtn.innerHTML = `
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <line x1="18" y1="6" x2="6" y2="18"></line>
+                    <line x1="6" y1="6" x2="18" y2="18"></line>
+                </svg>
+            `;
+            delBtn.addEventListener('click', () => this.deleteHistoryItem(item.id));
+            
+            element.appendChild(details);
+            element.appendChild(delBtn);
+            
+            this.historyList.appendChild(element);
+        });
+    }
+
+    loadHistoryItem(item) {
+        this.textInput.value = item.text;
+        this.updateStats();
+        this.renderReaderCanvas();
+        this.showStatus('Texto cargado del historial.', 'success');
+        
+        // Auto navigate to Editor tab
+        if (this.tabEditBtn) {
+            this.tabEditBtn.click();
+        }
+    }
+
+    deleteHistoryItem(id) {
+        try {
+            let history = this.getHistoryArray();
+            history = history.filter(h => h.id !== id);
+            localStorage.setItem(STORAGE_HISTORY, JSON.stringify(history));
+            this.renderHistory();
+            this.showStatus('Texto eliminado del historial.', 'success');
+        } catch (_) {}
+    }
+
+    // Voice search and panel controls
     toggleVoicePanel() {
         if (this.voicePanel.hidden) {
             this.voicePanel.hidden = false;
             this.voiceTrigger.setAttribute('aria-expanded', 'true');
+            if (this.voiceSearch) {
+                this.voiceSearch.value = '';
+                this.voiceSearch.focus();
+                this.handleVoiceSearch({ target: { value: '' } });
+            }
         } else {
             this.closeVoicePanel();
         }
@@ -105,6 +567,37 @@ class TextReader {
     closeVoicePanel() {
         this.voicePanel.hidden = true;
         this.voiceTrigger.setAttribute('aria-expanded', 'false');
+    }
+
+    handleVoiceSearch(e) {
+        const query = e.target.value.toLowerCase().trim();
+        const items = this.voicePanel.querySelectorAll('.voice-item');
+        
+        items.forEach(item => {
+            const label = item.querySelector('.voice-item-label').textContent.toLowerCase();
+            if (label.includes(query)) {
+                item.style.display = 'flex';
+            } else {
+                item.style.display = 'none';
+            }
+        });
+
+        // Hide titles of sections if empty
+        const favoritesList = this.voiceListFavorites;
+        const allList = this.voiceListAll;
+        
+        const hasVisibleFavorites = Array.from(favoritesList.children).some(child => child.style.display !== 'none');
+        const hasVisibleAll = Array.from(allList.children).some(child => child.style.display !== 'none');
+        
+        const favoritesSection = favoritesList.closest('.voice-section');
+        const allSection = allList.closest('.voice-section');
+        
+        if (favoritesSection) {
+            favoritesSection.style.display = hasVisibleFavorites ? 'block' : 'none';
+        }
+        if (allSection) {
+            allSection.style.display = hasVisibleAll ? 'block' : 'none';
+        }
     }
 
     checkSpeechSupport() {
@@ -149,11 +642,12 @@ class TextReader {
             this.updateVoiceTriggerLabel();
 
             const favoritesSection = this.voiceListFavorites.closest('.voice-section');
-            const allSection = this.voiceListAll.closest('.voice-section');
             if (hasFavorites) {
                 favoritesSection.classList.remove('voice-section-empty');
+                favoritesSection.style.display = 'block';
             } else {
                 favoritesSection.classList.add('voice-section-empty');
+                favoritesSection.style.display = 'none';
             }
 
             this.voiceListFavorites.innerHTML = '';
@@ -172,13 +666,9 @@ class TextReader {
             });
         };
 
-        const populate = () => {
-            populateVoices();
-        };
-
-        populate();
+        populateVoices();
         if (typeof this.synth.onvoiceschanged !== 'undefined') {
-            this.synth.onvoiceschanged = populate;
+            this.synth.onvoiceschanged = populateVoices;
         }
     }
 
@@ -231,7 +721,7 @@ class TextReader {
         this.selectedVoiceId = voiceId;
         localStorage.setItem(STORAGE_PREFERRED, voiceId);
         this.updateVoiceTriggerLabel();
-        this.showStatus('Voz seleccionada.', 'info');
+        this.showStatus('Voz seleccionada.', 'success');
     }
 
     updateVoiceTriggerLabel() {
@@ -253,22 +743,10 @@ class TextReader {
         }
 
         const mediaSession = navigator.mediaSession;
-
-        // Configurar acciones disponibles
         try {
-            mediaSession.setActionHandler('play', () => {
-                this.play();
-            });
-
-            mediaSession.setActionHandler('pause', () => {
-                this.pause();
-            });
-
-            mediaSession.setActionHandler('stop', () => {
-                this.stop();
-            });
-
-            // Prevenir acciones no soportadas
+            mediaSession.setActionHandler('play', () => this.play());
+            mediaSession.setActionHandler('pause', () => this.pause());
+            mediaSession.setActionHandler('stop', () => this.stop());
             mediaSession.setActionHandler('seekbackward', null);
             mediaSession.setActionHandler('seekforward', null);
             mediaSession.setActionHandler('seekto', null);
@@ -290,18 +768,10 @@ class TextReader {
             navigator.mediaSession.metadata = new MediaMetadata({
                 title: displayText.length > 100 ? displayText.substring(0, 97) + '...' : displayText,
                 artist: voiceName,
-                album: 'Lector de Textos',
+                album: 'Lector de Textos Pro',
                 artwork: [
-                    {
-                        src: './icon-192.png',
-                        sizes: '192x192',
-                        type: 'image/png'
-                    },
-                    {
-                        src: './icon-512.png',
-                        sizes: '512x512',
-                        type: 'image/png'
-                    }
+                    { src: './icon-192.png', sizes: '192x192', type: 'image/png' },
+                    { src: './icon-512.png', sizes: '512x512', type: 'image/png' }
                 ]
             });
         } catch (error) {
@@ -311,34 +781,24 @@ class TextReader {
 
     updateMediaSessionState(state) {
         if (!('mediaSession' in navigator)) return;
-
         try {
-            navigator.mediaSession.playbackState = state; // 'none', 'paused', 'playing'
+            navigator.mediaSession.playbackState = state;
         } catch (error) {
             console.log('Error al actualizar estado de MediaSession:', error);
         }
     }
 
     initAudioRouting() {
-        // Crear un contexto de audio para forzar el enrutamiento a la salida activa
-        // Esto ayuda a que iOS enrute el audio a CarPlay/Bluetooth
         try {
             const AudioContext = window.AudioContext || window.webkitAudioContext;
             if (AudioContext) {
                 this.audioContext = new AudioContext();
-                
-                // Crear un oscilador silencioso para mantener el contexto activo
-                // Esto ayuda a que iOS reconozca que hay audio activo
                 const oscillator = this.audioContext.createOscillator();
                 const gainNode = this.audioContext.createGain();
-                
-                oscillator.frequency.value = 0; // Frecuencia 0 = silencio
-                gainNode.gain.value = 0; // Sin volumen
-                
+                oscillator.frequency.value = 0;
+                gainNode.gain.value = 0;
                 oscillator.connect(gainNode);
                 gainNode.connect(this.audioContext.destination);
-                
-                // Guardar referencia para poder detenerlo después
                 this.silentAudio = { oscillator, gainNode };
             }
         } catch (error) {
@@ -347,51 +807,68 @@ class TextReader {
     }
 
     activateAudioContext() {
-        // Activar el contexto de audio si está suspendido
-        // Esto es necesario en iOS para que el audio se enrute correctamente
         if (this.audioContext && this.audioContext.state === 'suspended') {
             this.audioContext.resume().catch(err => {
                 console.log('Error al reactivar contexto de audio:', err);
             });
         }
-        
-        // Iniciar el oscilador silencioso si no está corriendo
         if (this.silentAudio && this.audioContext) {
             try {
                 if (this.audioContext.state !== 'closed') {
                     this.silentAudio.oscillator.start(0);
                 }
-            } catch (e) {
-                // Ya está corriendo o hay un error
-            }
+            } catch (e) {}
         }
     }
 
     deactivateAudioContext() {
-        // Detener el oscilador silencioso cuando no hay reproducción
         if (this.silentAudio && this.silentAudio.oscillator) {
             try {
                 this.silentAudio.oscillator.stop();
-                // Recrear para futuras reproducciones
                 this.initAudioRouting();
-            } catch (e) {
-                // Ignorar errores al detener
-            }
+            } catch (e) {}
         }
     }
 
     showStatus(message, type = '') {
+        if (!this.status) return;
         this.status.textContent = message;
-        this.status.className = 'status' + (type ? ' ' + type : '');
+        this.status.className = 'status' + (type ? ' ' + type : '') + (message ? ' active' : '');
         
         if (message) {
-            setTimeout(() => {
+            clearTimeout(this.statusTimeout);
+            this.statusTimeout = setTimeout(() => {
                 if (this.status.textContent === message) {
                     this.status.textContent = '';
                     this.status.className = 'status';
                 }
             }, 3000);
         }
+    }
+
+    setVisualizerActive(active, labelText = '') {
+        if (!this.visualizer) return;
+        if (active) {
+            this.visualizer.classList.add('playing');
+        } else {
+            this.visualizer.classList.remove('playing');
+        }
+        if (labelText && this.visualizerLabel) {
+            this.visualizerLabel.textContent = labelText;
+        }
+    }
+
+    updateStats() {
+        const text = this.textInput.value.trim();
+        const charCount = text.length;
+        const wordCount = text ? text.split(/\s+/).filter(Boolean).length : 0;
+        
+        // Reading speed: 200 words per minute
+        const readingTime = Math.ceil(wordCount / 200);
+        
+        if (this.charCountVal) this.charCountVal.textContent = charCount;
+        if (this.wordCountVal) this.wordCountVal.textContent = wordCount;
+        if (this.readingTimeVal) this.readingTimeVal.textContent = readingTime + ' min';
     }
 
     play() {
@@ -402,27 +879,36 @@ class TextReader {
             return;
         }
 
-        // Si está pausado, reanudar
+        // Auto navigate to Focus Reader Mode
+        if (this.tabReadBtn) {
+            this.tabReadBtn.click();
+        }
+
+        // If paused, resume
         if (this.isPaused && this.utterance) {
             this.synth.resume();
             this.isPaused = false;
             this.updateButtons();
             this.updateMediaSessionState('playing');
+            this.setVisualizerActive(true, 'Leyendo...');
             this.showStatus('Reanudando lectura...', 'info');
             return;
         }
 
-        // Detener cualquier lectura anterior
+        // Stop any previous reading
         this.synth.cancel();
 
-        // Guardar texto para mostrar en MediaSession
+        // Save state
         this.currentPlayingText = text;
         this.currentText = text;
 
-        // Crear nueva utterance
+        // Render Reader Spans
+        this.renderReaderCanvas();
+
+        // Create utterance
         this.utterance = new SpeechSynthesisUtterance(text);
         
-        // Configurar voz según selección del usuario
+        // Set voice
         const voices = this.voices.length ? this.voices : this.synth.getVoices();
         let selectedVoice = null;
 
@@ -440,33 +926,46 @@ class TextReader {
             this.utterance.lang = 'es-ES';
         }
 
-        // Configurar propiedades
+        // Set properties
         this.utterance.rate = parseFloat(this.speedRange.value);
-        this.utterance.pitch = 1;
+        this.utterance.pitch = parseFloat(this.pitchRange.value);
         this.utterance.volume = 1;
 
-        // Activar contexto de audio para enrutamiento correcto
+        // Audio activation
         this.activateAudioContext();
 
-        // Actualizar MediaSession antes de iniciar
+        // Metadata Session
         this.updateMediaSessionMetadata(text);
         this.updateMediaSessionState('playing');
 
-        // Event listeners
+        // Events listeners
         this.utterance.onstart = () => {
             this.showStatus('Leyendo...', 'info');
             this.updateButtons();
             this.updateMediaSessionState('playing');
+            this.setVisualizerActive(true, 'Leyendo...');
             this.activateAudioContext();
         };
 
+        this.utterance.onboundary = (event) => {
+            if (event.name === 'word') {
+                this.highlightWord(event.charIndex);
+            }
+        };
+
         this.utterance.onend = () => {
-            this.showStatus('Lectura completada.', 'info');
+            this.showStatus('Lectura completada.', 'success');
             this.utterance = null;
             this.isPaused = false;
             this.updateButtons();
             this.updateMediaSessionState('none');
-            // Mantener el contexto activo por un momento para evitar cortes
+            this.setVisualizerActive(false, 'Listo para leer');
+            
+            // Clear highlights
+            if (this.readerCanvas) {
+                this.readerCanvas.querySelectorAll('.reader-word.active').forEach(el => el.classList.remove('active'));
+            }
+
             setTimeout(() => {
                 if (!this.synth.speaking) {
                     this.deactivateAudioContext();
@@ -475,15 +974,19 @@ class TextReader {
         };
 
         this.utterance.onerror = (event) => {
-            this.showStatus('Error al leer el texto: ' + event.error, 'error');
+            // "interrupted" is raised on manual stops, don't flag as error
+            if (event.error !== 'interrupted') {
+                this.showStatus('Error al leer el texto: ' + event.error, 'error');
+            }
             this.utterance = null;
             this.isPaused = false;
             this.updateButtons();
             this.updateMediaSessionState('none');
+            this.setVisualizerActive(false, 'Lectura detenida');
             this.deactivateAudioContext();
         };
 
-        // Iniciar lectura
+        // Start Speech
         this.synth.speak(this.utterance);
         this.updateButtons();
     }
@@ -495,6 +998,7 @@ class TextReader {
             this.showStatus('Pausado', 'info');
             this.updateButtons();
             this.updateMediaSessionState('paused');
+            this.setVisualizerActive(false, 'Pausado');
         }
     }
 
@@ -506,7 +1010,209 @@ class TextReader {
         this.showStatus('Lectura detenida.', 'info');
         this.updateButtons();
         this.updateMediaSessionState('none');
+        this.setVisualizerActive(false, 'Listo para leer');
         this.deactivateAudioContext();
+        
+        if (this.readerCanvas) {
+            this.readerCanvas.querySelectorAll('.reader-word.active').forEach(el => el.classList.remove('active'));
+        }
+    }
+
+    clear() {
+        this.stop();
+        this.textInput.value = '';
+        this.urlInput.value = '';
+        this.speedRange.value = '1';
+        this.speedValue.textContent = '1.0x';
+        this.pitchRange.value = '1';
+        this.pitchValue.textContent = '1.0x';
+        this.dismissError();
+        this.updateStats();
+        this.renderReaderCanvas();
+        this.showStatus('Todo limpio.', 'success');
+        
+        // Go back to edit pane on clearing
+        if (this.tabEditBtn) {
+            this.tabEditBtn.click();
+        }
+    }
+
+    handleUrlPaste(e) {
+        setTimeout(() => {
+            this.checkAndExtractUrl();
+        }, 100);
+    }
+
+    handleUrlInput(e) {
+        clearTimeout(this.urlInputTimeout);
+        this.urlInputTimeout = setTimeout(() => {
+            this.checkAndExtractUrl();
+        }, 1000);
+    }
+
+    checkAndExtractUrl() {
+        const url = this.urlInput.value.trim();
+        if (!url) return;
+
+        if (this.isValidUrl(url)) {
+            this.extractText();
+        } else {
+            this.showStatus('URL inválida. Debe empezar con http:// o https://', 'error');
+        }
+    }
+
+    async extractText() {
+        const url = this.urlInput.value.trim();
+
+        if (!url) {
+            this.showStatus('Por favor, ingresa una URL.', 'error');
+            return;
+        }
+
+        if (!this.isValidUrl(url)) {
+            this.showStatus('URL inválida. Asegúrate de incluir http:// o https://', 'error');
+            return;
+        }
+
+        this.setExtracting(true);
+
+        try {
+            let extractedText = '';
+
+            if (this.isPdfUrl(url)) {
+                extractedText = await this.extractPdfText(url);
+            } else {
+                extractedText = await this.extractWebText(url);
+            }
+
+            if (extractedText && extractedText.trim()) {
+                this.textInput.value = extractedText.trim();
+                this.updateStats();
+                this.renderReaderCanvas();
+                this.showStatus('Texto extraído correctamente.', 'success');
+            } else {
+                this.showStatus('No se pudo extraer texto de la URL.', 'error');
+            }
+        } catch (error) {
+            console.error('Error al extraer texto:', error);
+
+            if (this.isBlockingError(error)) {
+                this.showExtractionError();
+            } else {
+                this.showStatus(`Error al extraer texto: ${error.message}`, 'error');
+            }
+        } finally {
+            this.setExtracting(false);
+        }
+    }
+
+    isValidUrl(string) {
+        try {
+            const url = new URL(string);
+            return url.protocol === 'http:' || url.protocol === 'https:';
+        } catch (_) {
+            return false;
+        }
+    }
+
+    isPdfUrl(url) {
+        return url.toLowerCase().includes('.pdf') || url.toLowerCase().endsWith('.pdf');
+    }
+
+    async extractWebText(url) {
+        const jinaUrl = `https://r.jina.ai/${url}`;
+
+        const response = await fetch(jinaUrl, {
+            method: 'GET',
+            headers: {
+                'User-Agent': 'Mozilla/5.0 (compatible; LectorTextos/1.0)',
+            }
+        });
+
+        if (!response.ok) {
+            throw new Error(`Error HTTP: ${response.status}`);
+        }
+
+        const text = await response.text();
+        return text;
+    }
+
+    async extractPdfText(url) {
+        try {
+            if (typeof pdfjsLib !== 'undefined') {
+                pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+            } else {
+                throw new Error('PDF.js no está disponible');
+            }
+
+            const loadingTask = pdfjsLib.getDocument({
+                url: url,
+                cMapUrl: 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/cmaps/',
+                cMapPacked: true
+            });
+
+            const pdf = await loadingTask.promise;
+            let fullText = '';
+
+            for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
+                const page = await pdf.getPage(pageNum);
+                const textContent = await page.getTextContent();
+
+                const pageText = textContent.items
+                    .map(item => item.str)
+                    .join(' ')
+                    .replace(/\s+/g, ' ');
+
+                fullText += pageText + '\n\n';
+            }
+
+            return fullText.trim();
+        } catch (error) {
+            throw new Error(`Error al procesar PDF: ${error.message}`);
+        }
+    }
+
+    setExtracting(isExtracting) {
+        this.urlInput.disabled = isExtracting;
+
+        if (isExtracting) {
+            this.extractionStatus.hidden = false;
+            this.showStatus('Extrayendo texto...', 'info');
+        } else {
+            this.extractionStatus.hidden = true;
+        }
+    }
+
+    isBlockingError(error) {
+        const errorMessage = error.message.toLowerCase();
+        return (
+            errorMessage.includes('403') ||
+            errorMessage.includes('forbidden') ||
+            errorMessage.includes('429') ||
+            errorMessage.includes('too many requests') ||
+            errorMessage.includes('blocked') ||
+            errorMessage.includes('network') ||
+            errorMessage.includes('failed to fetch')
+        );
+    }
+
+    showExtractionError() {
+        this.dismissError();
+        this.errorMessage.hidden = false;
+        this.showStatus('', '');
+    }
+
+    dismissError() {
+        if (this.errorMessage) {
+            this.errorMessage.hidden = true;
+        }
+    }
+
+    openInSafari() {
+        const url = this.urlInput.value.trim();
+        if (url && this.isValidUrl(url)) {
+            window.open(url, '_blank');
+        }
     }
 
     updateButtons() {
@@ -516,10 +1222,19 @@ class TextReader {
         this.playBtn.disabled = isSpeaking;
         this.pauseBtn.disabled = !isSpeaking && !isPaused;
         this.stopBtn.disabled = !this.synth.speaking;
+        
+        if (isSpeaking) {
+            this.playBtn.querySelector('span').textContent = 'Leyendo';
+        } else if (isPaused) {
+            this.playBtn.querySelector('span').textContent = 'Reanudar';
+            this.playBtn.disabled = false;
+        } else {
+            this.playBtn.querySelector('span').textContent = 'Leer';
+        }
     }
 }
 
-// Inicializar cuando el DOM esté listo
+// Initialize when DOM is fully loaded
 document.addEventListener('DOMContentLoaded', () => {
     new TextReader();
 });
