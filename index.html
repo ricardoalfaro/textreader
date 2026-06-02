@@ -193,6 +193,12 @@
                         Ajustes de Voz
                     </div>
                     
+                    <!-- Engine Selection -->
+                    <div class="engine-selector">
+                        <button type="button" id="engineLocalBtn" class="engine-btn active" data-engine="local">Nativo (Offline)</button>
+                        <button type="button" id="engineNeuralBtn" class="engine-btn" data-engine="neural">Neural (Nube)</button>
+                    </div>
+                    
                     <!-- Voice Dropdown Selection -->
                     <div class="voice-control">
                         <div class="voice-wrapper">
@@ -333,6 +339,9 @@
             </div>
         </div>
     </div>
+
+    <!-- Native Hidden Audio Player for Neural Engine -->
+    <audio id="audioPlayer" preload="auto" style="display: none;"></audio>
 
     <!-- Core App Logic -->
     <script src="app.js"></script>
